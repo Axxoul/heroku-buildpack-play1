@@ -85,6 +85,30 @@ else
   fi
 fi
 
+# Play 1.x's `play` launcher is a Python script that imports `imp` (gone since Python 3.12), and the
+# heroku-24/26 run images ship no Python at all. When this build image's python3 cannot `import imp`,
+# vendor a self-contained CPython 3.11 into the slug and put it first on PATH, for the build and for the
+# dyno (.profile.d below). heroku-22 (Python 3.10, has `imp`) is left exactly as before.
+PYTHON_STANDALONE_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20261026/cpython-3.11.18%2B20261026-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
+PYTHON_STANDALONE_SHA256="17c4978a36c496dc53c08899ef8dad1ad2734f6325f08d6033a1e66419e0af26"
+VENDORED_PYTHON=false
+if ! python3 -c 'import imp' > /dev/null 2>&1; then
+  echo -n "-----> Installing Python 3.11 for the Play! launcher..."
+  rm -rf $BUILD_DIR/.tools/python
+  mkdir -p $BUILD_DIR/.tools
+  curl --retry 3 --silent --fail --location "$PYTHON_STANDALONE_URL" -o /tmp/python-standalone.tar.gz
+  if ! echo "$PYTHON_STANDALONE_SHA256  /tmp/python-standalone.tar.gz" | sha256sum -c --quiet - ; then
+    echo " failed: checksum mismatch"
+    exit 1
+  fi
+  tar xzf /tmp/python-standalone.tar.gz -C $BUILD_DIR/.tools
+  rm -f /tmp/python-standalone.tar.gz
+  rm -rf $BUILD_DIR/.tools/python/lib/python3.11/test $BUILD_DIR/.tools/python/lib/python3.11/idlelib $BUILD_DIR/.tools/python/lib/python3.11/tkinter
+  export PATH="$BUILD_DIR/.tools/python/bin:$PATH"
+  VENDORED_PYTHON=true
+  echo " done ($(python3 --version 2>&1))"
+fi
+
 # Build app
 echo "-----> Building Play! application..."
 $PLAY_PATH/play version | sed -u 's/^/       /'
@@ -114,6 +138,9 @@ PROFILE_PATH="$BUILD_DIR/.profile.d/play.sh"
 mkdir -p $(dirname $PROFILE_PATH)
 echo 'export JAVA_HOME=/app/.jdk' >> $PROFILE_PATH
 echo 'export PATH="/app/.play:/app/.jdk/bin:/app/.tools:$PATH"' >> $PROFILE_PATH
+if $VENDORED_PYTHON ; then
+  echo 'export PATH="/app/.tools/python/bin:$PATH"' >> $PROFILE_PATH
+fi
 
 # Set JAVA_HOME for the rest of the script
 export JAVA_HOME="${BUILD_DIR}/.jdk"
