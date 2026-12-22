@@ -34,56 +34,13 @@ check_compile_status()
   fi
 }
 
-download_play_official() {
-  local playVersion=${1}
-  local playTarFile=${2}
-  local playZipFile="play-${playVersion}.zip"
-  local playUrl="https://github.com/playframework/play1/releases/download/${playVersion}/${playZipFile}"
-
-  status=$(curl --retry 3 --silent --head -w %{http_code} -L ${playUrl} -o /dev/null)
-  if [ "$status" != "200" ]; then
-    error "Could not locate: ${playUrl}
-Please check that the version ${playVersion} is correct in your conf/dependencies.yml"
-    exit 1
-  else
-    echo "Downloading ${playZipFile} from ${playUrl}" | indent
-    curl --retry 3 -s -O -L ${playUrl}
-  fi
-
-  # create tar file
-  echo "Preparing binary package..." | indent
-  local playUnzipDir="tmp-play-unzipped/"
-  mkdir -p ${playUnzipDir}
-  unzip ${playZipFile} -d ${playUnzipDir} > /dev/null 2>&1
-
-  PLAY_BUILD_DIR=$(find -name 'framework' -type d | sed 's/framework//')
-
-  mkdir -p tmp/.play/framework/src/play
-
-  # Add Play! framework
-  cp -r $PLAY_BUILD_DIR/framework/dependencies.yml tmp/.play/framework
-  cp -r $PLAY_BUILD_DIR/framework/lib/             tmp/.play/framework
-  cp -r $PLAY_BUILD_DIR/framework/play-*.jar       tmp/.play/framework
-  cp -r $PLAY_BUILD_DIR/framework/pym/             tmp/.play/framework
-  cp -r $PLAY_BUILD_DIR/framework/src/play/version tmp/.play/framework/src/play
-  cp -r $PLAY_BUILD_DIR/framework/templates/       tmp/.play/framework
-
-  # Add Play! core modules
-  cp -r $PLAY_BUILD_DIR/modules    tmp/.play
-
-  # Add Play! Linux executable
-  cp -r $PLAY_BUILD_DIR/play  tmp/.play
-
-  # Add Resources
-  cp -r $PLAY_BUILD_DIR/resources tmp/.play
-
-  # Run tar and remove tmp space
-  if [ ! -d build ]; then
-    mkdir build
-  fi
-
-  tar cvzf ${playTarFile} -C tmp/ .play > /dev/null 2>&1
-  rm -fr tmp/
+# SHA256 of play-<version>.zip from the official GitHub release, computed by us (GitHub shows none for old releases).
+# To support another version: download the zip from
+# https://github.com/playframework/play1/releases, check it, and add a line here.
+play_sha256() {
+  case "$1" in
+    1.7.1) echo "deca2c18800ce3688ad328243bb937400ccf78a510fb18afe81d54a81086cb3e" ;;
+  esac
 }
 
 validate_play_version() {
@@ -101,53 +58,49 @@ https://devcenter.heroku.com/articles/scala-support"
   fi
 }
 
-install_play()
-{
-  VER_TO_INSTALL=$1
-  PLAY_TAR_FILE="play-heroku.tar.gz"
-  
-  # Try custom S3 bucket first (for custom Play builds like 1.11.0)
-  CUSTOM_PLAY_URL="https://tryggmedia-storage.s3-eu-west-1.amazonaws.com/play/play-heroku-$VER_TO_INSTALL.tar.gz"
-  PLAY_URL="https://s3.amazonaws.com/heroku-jvm-langpack-play/play-heroku-$VER_TO_INSTALL.tar.gz"
-
-  validate_play_version ${VER_TO_INSTALL}
-
-  echo "-----> Installing Play! $VER_TO_INSTALL....."
-
-  # First try custom S3 bucket
-  status=$(curl --retry 3 --silent --head -w %{http_code} -L ${CUSTOM_PLAY_URL} -o /dev/null)
-  if [ "$status" == "200" ]; then
-    echo "Downloading from custom S3 bucket..." | indent
-    curl --retry 3 -s --max-time 150 -L $CUSTOM_PLAY_URL -o $PLAY_TAR_FILE
-  else
-    # Then try official Heroku S3
-    status=$(curl --retry 3 --silent --head -w %{http_code} -L ${PLAY_URL} -o /dev/null)
-    if [ "$status" != "200" ]; then
-      download_play_official ${VER_TO_INSTALL} ${PLAY_TAR_FILE}
-    else
-      curl --retry 3 -s --max-time 150 -L $PLAY_URL -o $PLAY_TAR_FILE
-    fi
-  fi
-
-  if [ ! -f $PLAY_TAR_FILE ]; then
-    echo "-----> Error downloading Play! framework. Please try again..."
-    exit 1
-  fi
-  if [ -z "`file $PLAY_TAR_FILE | grep gzip`" ]; then
-    error "Failed to install Play! framework or unsupported Play! framework version specified.
-Please review Dev Center for a list of supported versions."
-    exit 1
-  fi
-  tar xzmf $PLAY_TAR_FILE
-  rm $PLAY_TAR_FILE
-  chmod +x $PLAY_PATH/play
-  echo "Done installing Play!" | indent
+fail_play_install() {
+  echo " !     $1"
+  echo " !     Play! was not installed. Stopping the build."
+  exit 1
 }
 
-remove_play() {
-  local buildDir=${1}
-  local playVersion=${2}
+# Installs Play! into $PLAY_PATH, only from the official GitHub release and only if the checksum matches.
+install_play()
+{
+  local playVersion=$1
+  local playZipFile="play-${playVersion}.zip"
+  local playUrl="https://github.com/playframework/play1/releases/download/${playVersion}/${playZipFile}"
+  local playSha256=$(play_sha256 "$playVersion")
+  local tmpDir=$(mktemp -d)
+  local playDir="${tmpDir}/play-${playVersion}"
 
-  rm -rf ${buildDir}/tmp-play-unzipped
-  rm -f ${buildDir}/play-${playVersion}.zip
+  validate_play_version ${playVersion}
+
+  echo "-----> Installing Play! ${playVersion}....."
+
+  if [ -z "$playSha256" ]; then
+    fail_play_install "No known checksum for Play! ${playVersion}. Add it to play_sha256 in bin/common.sh of the buildpack."
+  fi
+
+  echo "Downloading ${playUrl}" | indent
+  curl --retry 3 --silent --show-error --fail --location "$playUrl" -o "${tmpDir}/${playZipFile}" ||
+    fail_play_install "Could not download ${playUrl}"
+
+  echo "${playSha256}  ${tmpDir}/${playZipFile}" | sha256sum -c --quiet - ||
+    fail_play_install "Checksum mismatch for ${playZipFile}"
+  echo "Checksum OK (sha256 ${playSha256})" | indent
+
+  unzip -q "${tmpDir}/${playZipFile}" -d "$tmpDir" || fail_play_install "Could not unpack ${playZipFile}"
+
+  # Keep only what is needed to build and run an app
+  rm -rf $PLAY_PATH
+  mkdir -p $PLAY_PATH/framework/src/play &&
+  cp -r $playDir/framework/{dependencies.yml,lib,pym,templates} $playDir/framework/play-*.jar $PLAY_PATH/framework &&
+  cp $playDir/framework/src/play/version $PLAY_PATH/framework/src/play &&
+  cp -r $playDir/{modules,play,resources} $PLAY_PATH &&
+  chmod +x $PLAY_PATH/play &&
+  echo "$playSha256" > $PLAY_PATH/.zip-sha256 || fail_play_install "Could not copy Play! to $PLAY_PATH"
+
+  rm -rf "$tmpDir"
+  echo "Done installing Play!" | indent
 }
