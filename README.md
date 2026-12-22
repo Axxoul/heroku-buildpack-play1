@@ -62,11 +62,7 @@ Hacking
 
 To use this buildpack, fork it on Github.  Push up changes to your fork, then create a test app with `--buildpack <your-github-url>` and push to it.
 
-For example one of the things that the build pack does is download and install the Play! framework that will be used to run your app. If you want to use a version of the framework other than those that are supported place a tar.gz of the framework in a public location and then alter the line that sets this variable in the compile script to point there:
-
-    PLAY_URL="https://s3.amazonaws.com/heroku-jvm-langpack-play/play-heroku-$VER_TO_INSTALL.tar.gz"
-
-This will alter the behaviour to pull down and install your chosen version of Play! rather than the default.
+The Play! framework is downloaded only from the [official GitHub releases](https://github.com/playframework/play1/releases), and the build stops if the SHA256 of the zip is not the one written in `play_sha256` in `bin/common.sh`. To use another version, download its zip, check it, and add its SHA256 there.
 
 Commit and push the changes to your buildpack to your Github fork, then push your sample app to Heroku to test. Once the push succeeds you should be able to run:
 

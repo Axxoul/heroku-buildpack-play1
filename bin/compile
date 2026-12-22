@@ -65,24 +65,18 @@ fi
 
 PLAY_VERSION=$(get_play_version conf/dependencies.yml)
 DEFAULT_PLAY_VERSION="1.7.1"
-VERSION_DECLARED=true
 
 if [ -z "$PLAY_VERSION" ] ; then
   PLAY_VERSION=$DEFAULT_PLAY_VERSION
-  VERSION_DECLARED=false
   echo "-----> WARNING: Play! version not specified in dependencies.yml. Default version: $PLAY_VERSION being used...."
 fi
 
-# Install Play! or update the version
-if [ ! -f $PLAY_PATH/play ]; then
-  install_play $PLAY_VERSION
+# Install Play!, unless the build cache holds this version, installed from a zip with the right checksum
+PLAY_SHA256=$(play_sha256 "$PLAY_VERSION")
+if [ -n "$PLAY_SHA256" ] && [ -f $PLAY_PATH/play ] && [ "$(cat $PLAY_PATH/.zip-sha256 2>/dev/null)" == "$PLAY_SHA256" ]; then
+  echo "-----> Using Play! $PLAY_VERSION from the build cache (sha256 of the zip: $PLAY_SHA256)"
 else
-  INSTALLED_PLAY_VERSION=`cat $PLAY_PATH/framework/src/play/version`
-  if [ "$INSTALLED_PLAY_VERSION" != "$PLAY_VERSION" ] && $VERSION_DECLARED ; then
-    echo "-----> Updating Play! version. Previous version was $INSTALLED_PLAY_VERSION. Updating to $PLAY_VERSION..."
-    rm -rf $PLAY_PATH
-    install_play $PLAY_VERSION
-  fi
+  install_play "$PLAY_VERSION"
 fi
 
 # Play 1.x's `play` launcher is a Python script that imports `imp` (gone since Python 3.12), and the
@@ -150,7 +144,6 @@ export PATH="${JAVA_HOME}/bin:${PATH}"
 # (Note: runtime modules are copied to slug with --forceCopy option)
 rm -fr $PLAY_PATH/modules
 rm -fr $IVY_PATH
-remove_play $BUILD_DIR $PLAY_VERSION
 
 # Warn if no Procfile is present
 if [ ! -f Procfile ]; then
